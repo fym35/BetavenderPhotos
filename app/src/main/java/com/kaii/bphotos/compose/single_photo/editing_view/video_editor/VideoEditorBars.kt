@@ -414,7 +414,7 @@ fun VideoEditorTopBar(
                         isSaving = true
                         coroutineScope.launch {
                             try {
-                                saveVideo(
+                                val newId = saveVideo(
                                     context = context,
                                     modifications = modifications.toList(),
                                     videoEditingState = videoEditingState,
@@ -428,12 +428,15 @@ fun VideoEditorTopBar(
                                     isFromOpenWithView = isFromOpenWithView,
                                     onFailure = {}
                                 )
-                                lastSavedModCount.intValue = modifications.size
 
-                                if (isFromOpenWithView) {
-                                    (context as? Activity)?.finish()
-                                } else {
-                                    navController.popBackStack()
+                                if (newId != -1L) {
+                                    lastSavedModCount.intValue = modifications.size
+
+                                    if (isFromOpenWithView) {
+                                        (context as? Activity)?.finish()
+                                    } else {
+                                        navController.popBackStack()
+                                    }
                                 }
                             } finally {
                                 isSaving = false

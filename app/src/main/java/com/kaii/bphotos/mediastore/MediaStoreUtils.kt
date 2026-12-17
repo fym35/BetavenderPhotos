@@ -53,7 +53,7 @@ suspend fun ContentResolver.copyMedia(
 
     val relativeDestination = destination.toRelativePath().removePrefix("/")
     val storageContentUri = when {
-        relativeDestination.startsWith(Environment.DIRECTORY_DCIM) || relativeDestination.startsWith(Environment.DIRECTORY_PICTURES) || destination.startsWith(
+        relativeDestination.startsWith(Environment.DIRECTORY_DCIM) || relativeDestination.startsWith(Environment.DIRECTORY_PICTURES) || relativeDestination.startsWith(
             Environment.DIRECTORY_MOVIES
         ) -> {
             if (media.type == MediaType.Image) MediaStore.Images.Media.getContentUri(volumeName) else MediaStore.Video.Media.getContentUri(volumeName)
@@ -68,7 +68,7 @@ suspend fun ContentResolver.copyMedia(
 
     if (storageContentUri != null && volumeName == MediaStore.VOLUME_EXTERNAL) {
         val contentValues = ContentValues().apply {
-            put(MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaColumns.DISPLAY_NAME, overrideDisplayName ?: file.name)
             put(MediaColumns.RELATIVE_PATH, relativeDestination)
             put(MediaColumns.MIME_TYPE, media.mimeType)
             put(MediaColumns.DATE_TAKEN, media.dateTaken * 1000)
@@ -203,55 +203,61 @@ fun ContentResolver.getUriFromAbsolutePath(absolutePath: String, type: MediaType
 }
 
 fun ContentResolver.getMediaStoreDataFromUri(uri: Uri): MediaStoreData? {
-    val id = uri.lastPathSegment!!
+    val id = uri.lastPathSegment ?: return null
 
     Log.d(TAG, "ID for media is $id with uri $uri")
 
-    val mediaCursor = query(
+    val urisToTry = listOf(
         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-        arrayOf(
-            MediaColumns._ID,
-            MediaColumns.DATA,
-            MediaColumns.DATE_MODIFIED,
-            MediaColumns.MIME_TYPE,
-            MediaColumns.DISPLAY_NAME
-        ),
-        "${MediaColumns._ID} = ?",
-        arrayOf(id),
-        null
+        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
     )
 
-    mediaCursor?.let { cursor ->
-        val absolutePathColNum = mediaCursor.getColumnIndexOrThrow(MediaColumns.DATA)
-        val mimeTypeColNum = mediaCursor.getColumnIndexOrThrow(MediaColumns.MIME_TYPE)
-        val displayNameIndex = mediaCursor.getColumnIndexOrThrow(FileColumns.DISPLAY_NAME)
-        val dateModifiedColumn = mediaCursor.getColumnIndexOrThrow(MediaColumns.DATE_MODIFIED)
+    for (contentUri in urisToTry) {
+        try {
+            query(
+                contentUri,
+                arrayOf(
+                    MediaColumns._ID,
+                    MediaColumns.DATA,
+                    MediaColumns.DATE_MODIFIED,
+                    MediaColumns.MIME_TYPE,
+                    MediaColumns.DISPLAY_NAME
+                ),
+                "${MediaColumns._ID} = ?",
+                arrayOf(id),
+                null
+            )?.use { cursor ->
+                val absolutePathColNum = cursor.getColumnIndexOrThrow(MediaColumns.DATA)
+                val mimeTypeColNum = cursor.getColumnIndexOrThrow(MediaColumns.MIME_TYPE)
+                val displayNameIndex = cursor.getColumnIndexOrThrow(FileColumns.DISPLAY_NAME)
+                val dateModifiedColumn = cursor.getColumnIndexOrThrow(MediaColumns.DATE_MODIFIED)
 
-        while (cursor.moveToNext()) {
-            val mimeType = cursor.getString(mimeTypeColNum)
-            val absolutePath = cursor.getString(absolutePathColNum)
-            val dateModified = cursor.getLong(dateModifiedColumn)
-            val displayName = cursor.getString(displayNameIndex)
+                while (cursor.moveToNext()) {
+                    val mimeType = cursor.getString(mimeTypeColNum)
+                    val absolutePath = cursor.getString(absolutePathColNum)
+                    val dateModified = cursor.getLong(dateModifiedColumn)
+                    val displayName = cursor.getString(displayNameIndex)
 
-            val dateTaken = getDateTakenForMedia(absolutePath)
+                    val dateTaken = getDateTakenForMedia(absolutePath)
 
-            val type =
-                if (mimeType.contains("image")) MediaType.Image
-                else MediaType.Video
+                    val type =
+                        if (mimeType.contains("image")) MediaType.Image
+                        else MediaType.Video
 
-            cursor.close()
-
-            return MediaStoreData(
-                type = type,
-                id = id.toLong(),
-                uri = uri,
-                mimeType = mimeType,
-                dateModified = dateModified,
-                dateTaken = dateTaken,
-                displayName = displayName,
-                absolutePath = absolutePath
-            )
-        }
+                    return MediaStoreData(
+                        type = type,
+                        id = id.toLongOrNull() ?: 0L,
+                        uri = uri,
+                        mimeType = mimeType,
+                        dateModified = dateModified,
+                        dateTaken = dateTaken,
+                        displayName = displayName,
+                        absolutePath = absolutePath
+                    )
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
     return null
