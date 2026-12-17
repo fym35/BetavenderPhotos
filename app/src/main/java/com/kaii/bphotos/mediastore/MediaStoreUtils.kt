@@ -29,7 +29,7 @@ import kotlin.io.path.Path
 
 private const val TAG = "MEDIA_STORE_UTILS"
 
-const val LAVENDER_FILE_PROVIDER_AUTHORITY = "com.kaii.photos.LavenderPhotos.fileprovider"
+const val LAVENDER_FILE_PROVIDER_AUTHORITY = "com.kaii.bphotos.LavenderPhotos.fileprovider"
 
 /** @param media the [MediaStoreData] to copy
  * @param destination the absolute path to copy [media] to */

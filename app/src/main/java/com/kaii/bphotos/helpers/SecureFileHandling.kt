@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.webkit.MimeTypeMap
 import androidx.core.graphics.scale
 import com.kaii.bphotos.R
 import com.kaii.bphotos.database.MediaDatabase
@@ -12,6 +13,16 @@ import com.kaii.bphotos.mediastore.MediaStoreData
 import com.kaii.bphotos.mediastore.MediaType
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.URLConnection
+import java.nio.file.Files
+
+fun getMimeTypeForFile(file: File): String {
+    val extension = file.extension.lowercase()
+    return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+        ?: runCatching { Files.probeContentType(file.toPath()) }.getOrNull()
+        ?: URLConnection.guessContentTypeFromName(file.name)
+        ?: "application/octet-stream"
+}
 
 fun getSecuredCacheImageForFile(
     file: File,

@@ -47,6 +47,7 @@ import com.kaii.bphotos.datastore.AlbumInfo
 import com.kaii.bphotos.datastore.BottomBarTab
 import com.kaii.bphotos.helpers.MediaItemSortMode
 import com.kaii.bphotos.helpers.MultiScreenViewType
+import com.kaii.bphotos.helpers.getMimeTypeForFile
 import com.kaii.bphotos.helpers.PhotoGridConstants
 import com.kaii.bphotos.helpers.Screens
 import com.kaii.bphotos.helpers.appRestoredFilesDir
@@ -61,8 +62,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.file.Files
-import kotlin.io.path.Path
 
 private const val TAG = "LOCKED_FOLDER_VIEW"
 
@@ -183,7 +182,7 @@ fun LockedFolderView(
             mediaStoreData.clear()
 
             fileList.value?.forEach { file ->
-                val mimeType = Files.probeContentType(Path(file.absolutePath))
+                val mimeType = getMimeTypeForFile(file)
 
                 val type =
                     if (mimeType.lowercase().contains("image")) MediaType.Image

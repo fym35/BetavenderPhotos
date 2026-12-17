@@ -60,6 +60,7 @@ import com.kaii.bphotos.helpers.appRestoredFilesDir
 import com.kaii.bphotos.helpers.appSecureFolderDir
 import com.kaii.bphotos.helpers.baseInternalStorageDirectory
 import com.kaii.bphotos.helpers.copyImageListToPath
+import com.kaii.bphotos.helpers.getMimeTypeForFile
 import com.kaii.bphotos.helpers.moveImageToLockedFolder
 import com.kaii.bphotos.helpers.relativePath
 import com.kaii.bphotos.helpers.toRelativePath
@@ -71,8 +72,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.file.Files
-import kotlin.io.path.Path
 import kotlin.uuid.ExperimentalUuidApi
 
 private const val TAG = "LOCKED_FOLDER_ENTRY_VIEW"
@@ -194,7 +193,7 @@ fun LockedFolderEntryView(
                     val uri = context.contentResolver.getUriFromAbsolutePath(
                         absolutePath = destination.absolutePath,
                         type =
-                            if (Files.probeContentType(Path(destination.absolutePath)).startsWith("image")) MediaType.Image
+                            if (getMimeTypeForFile(destination).startsWith("image")) MediaType.Image
                             else MediaType.Video
                     )
 
@@ -329,7 +328,7 @@ fun LockedFolderEntryView(
     if (showExplanationForMigration.value) {
         ExplanationDialog(
             title = "Migration Notice",
-            explanation = "Secure folder is now encrypted! All your photos are now fully safe and untouchable by anyone. \n\nAs a precaution, a copy of your secured photos is now present in an export folder, you can find it in the albums page or under \"Internal Storage/Android/media/com.kaii.photos/LavenderPhotos/Exports\".",
+            explanation = "Secure folder is now encrypted! All your photos are now fully safe and untouchable by anyone. \n\nAs a precaution, a copy of your secured photos is now present in an export folder, you can find it in the albums page or under \"Internal Storage/Android/media/com.kaii.bphotos/LavenderPhotos/Exports\".",
             showDialog = showExplanationForMigration
         )
     }

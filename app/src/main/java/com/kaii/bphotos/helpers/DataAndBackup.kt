@@ -12,7 +12,6 @@ import kotlinx.datetime.format
 import kotlinx.datetime.format.char
 import kotlinx.datetime.toLocalDateTime
 import java.io.File
-import java.nio.file.Files
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -275,7 +274,7 @@ class DataAndBackupHelper(
 
 private fun File.listMediaFiles() = listFiles { dir, name ->
     val file = File(dir, name)
-    val mimeType = Files.probeContentType(file.toPath())
+    val mimeType = getMimeTypeForFile(file)
 
     mimeType.startsWith("image") || mimeType.startsWith("video")
 }

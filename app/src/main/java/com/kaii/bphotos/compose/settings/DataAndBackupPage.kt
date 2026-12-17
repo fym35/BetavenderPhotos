@@ -39,6 +39,7 @@ import com.kaii.bphotos.datastore.AlbumInfo
 import com.kaii.bphotos.datastore.AlbumsList
 import com.kaii.bphotos.helpers.DataAndBackupHelper
 import com.kaii.bphotos.helpers.MultiScreenViewType
+import com.kaii.bphotos.helpers.authenticateForSecureFolder
 import com.kaii.bphotos.helpers.RowPosition
 import com.kaii.bphotos.helpers.relativePath
 import com.kaii.bphotos.mediastore.LAVENDER_FILE_PROVIDER_AUTHORITY
@@ -103,30 +104,35 @@ fun DataAndBackupPage() {
                     position = RowPosition.Middle,
                     showBackground = false
                 ) {
-                    mainViewModel.launch(Dispatchers.IO) {
-                        val backupHelper = DataAndBackupHelper(appDatabase)
+                    context.authenticateForSecureFolder(
+                        title = "Unlock Secure Folder",
+                        subtitle = "Authenticate to export your secure folder"
+                    ) {
+                        mainViewModel.launch(Dispatchers.IO) {
+                            val backupHelper = DataAndBackupHelper(appDatabase)
 
-                        isLoading.value = true
-                        LavenderSnackbarController.pushEvent(
-                            LavenderSnackbarEvents.LoadingEvent(
-                                message = exportingBackup,
-                                icon = R.drawable.folder_export,
-                                isLoading = isLoading
+                            isLoading.value = true
+                            LavenderSnackbarController.pushEvent(
+                                LavenderSnackbarEvents.LoadingEvent(
+                                    message = exportingBackup,
+                                    icon = R.drawable.folder_export,
+                                    isLoading = isLoading
+                                )
                             )
-                        )
 
-                        backupHelper.exportUnencryptedSecureFolderItems(context = context)
+                            backupHelper.exportUnencryptedSecureFolderItems(context = context)
 
-                        val albumFile = backupHelper.getUnencryptedExportDir(context = context)
-                        mainViewModel.settings.AlbumsList.addToAlbumsList(
-                            AlbumInfo(
-                                name = albumFile.name,
-                                paths = listOf(albumFile.relativePath),
-                                id = albumFile.hashCode()
+                            val albumFile = backupHelper.getUnencryptedExportDir(context = context)
+                            mainViewModel.settings.AlbumsList.addToAlbumsList(
+                                AlbumInfo(
+                                    name = albumFile.name,
+                                    paths = listOf(albumFile.relativePath),
+                                    id = albumFile.hashCode()
+                                )
                             )
-                        )
 
-                        isLoading.value = false
+                            isLoading.value = false
+                        }
                     }
                 }
 
@@ -137,30 +143,35 @@ fun DataAndBackupPage() {
                     position = RowPosition.Middle,
                     showBackground = false
                 ) {
-                    mainViewModel.launch(Dispatchers.IO) {
-                        val backupHelper = DataAndBackupHelper(appDatabase)
+                    context.authenticateForSecureFolder(
+                        title = "Unlock Secure Folder",
+                        subtitle = "Authenticate to export your secure folder"
+                    ) {
+                        mainViewModel.launch(Dispatchers.IO) {
+                            val backupHelper = DataAndBackupHelper(appDatabase)
 
-                        isLoading.value = true
-                        LavenderSnackbarController.pushEvent(
-                            LavenderSnackbarEvents.LoadingEvent(
-                                message = exportingBackup,
-                                icon = R.drawable.folder_export,
-                                isLoading = isLoading
+                            isLoading.value = true
+                            LavenderSnackbarController.pushEvent(
+                                LavenderSnackbarEvents.LoadingEvent(
+                                    message = exportingBackup,
+                                    icon = R.drawable.folder_export,
+                                    isLoading = isLoading
+                                )
                             )
-                        )
 
-                        backupHelper.exportRawSecureFolderItems(context = context)
+                            backupHelper.exportRawSecureFolderItems(context = context)
 
-                        val albumFile = backupHelper.getUnencryptedExportDir(context = context)
-                        mainViewModel.settings.AlbumsList.addToAlbumsList(
-                            AlbumInfo(
-                                name = albumFile.name,
-                                paths = listOf(albumFile.relativePath),
-                                id = albumFile.hashCode()
+                            val albumFile = backupHelper.getRawExportDir(context = context)
+                            mainViewModel.settings.AlbumsList.addToAlbumsList(
+                                AlbumInfo(
+                                    name = albumFile.name,
+                                    paths = listOf(albumFile.relativePath),
+                                    id = albumFile.hashCode()
+                                )
                             )
-                        )
 
-                        isLoading.value = false
+                            isLoading.value = false
+                        }
                     }
                 }
 
@@ -171,37 +182,42 @@ fun DataAndBackupPage() {
                     position = RowPosition.Middle,
                     showBackground = false
                 ) {
-                    mainViewModel.launch(Dispatchers.IO) {
-                        val backupHelper = DataAndBackupHelper(appDatabase)
+                    context.authenticateForSecureFolder(
+                        title = "Unlock Secure Folder",
+                        subtitle = "Authenticate to export your secure folder"
+                    ) {
+                        mainViewModel.launch(Dispatchers.IO) {
+                            val backupHelper = DataAndBackupHelper(appDatabase)
 
-                        isLoading.value = true
-                        LavenderSnackbarController.pushEvent(
-                            LavenderSnackbarEvents.LoadingEvent(
-                                message = exportingBackup,
-                                icon = R.drawable.folder_export,
-                                isLoading = isLoading
-                            )
-                        )
-
-                        val filePath = backupHelper.exportSecureFolderToZipFile(context = context)
-
-                        if (filePath != null) {
-                            val intent = Intent().apply {
-                                action = Intent.ACTION_VIEW
-                                data = FileProvider.getUriForFile(
-                                    context,
-                                    LAVENDER_FILE_PROVIDER_AUTHORITY,
-                                    File(filePath)
+                            isLoading.value = true
+                            LavenderSnackbarController.pushEvent(
+                                LavenderSnackbarEvents.LoadingEvent(
+                                    message = exportingBackup,
+                                    icon = R.drawable.folder_export,
+                                    isLoading = isLoading
                                 )
+                            )
 
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                            val filePath = backupHelper.exportSecureFolderToZipFile(context = context)
+
+                            if (filePath != null) {
+                                val intent = Intent().apply {
+                                    action = Intent.ACTION_VIEW
+                                    data = FileProvider.getUriForFile(
+                                        context,
+                                        LAVENDER_FILE_PROVIDER_AUTHORITY,
+                                        File(filePath)
+                                    )
+
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                                }
+
+                                context.startActivity(intent)
                             }
 
-                            context.startActivity(intent)
+                            isLoading.value = false
                         }
-
-                        isLoading.value = false
                     }
                 }
             }
