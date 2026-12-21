@@ -34,7 +34,7 @@ suspend fun getImmichBackupMedia(
     return nonSectioned
         .fastMap {
             ImmichBackupMedia(
-                deviceAssetId = "${it.displayName}-${it.size}",
+                deviceAssetId = it.deviceAssetId,
                 absolutePath = it.absolutePath,
                 checksum = checksums[it.absolutePath] ?: ""
             )

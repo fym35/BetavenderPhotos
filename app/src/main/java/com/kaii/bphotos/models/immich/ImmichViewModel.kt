@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.application
 import androidx.lifecycle.viewModelScope
 import com.kaii.lavender.immichintegration.ApiClient
+import com.kaii.lavender.immichintegration.serialization.Album
 import com.kaii.lavender.immichintegration.serialization.File
 import com.kaii.lavender.immichintegration.serialization.LoginCredentials
 import com.kaii.lavender.snackbars.LavenderSnackbarController
@@ -32,8 +33,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.time.ExperimentalTime
 
 private const val TAG = "IMMICH_VIEW_MODEL"
@@ -69,8 +73,29 @@ class ImmichViewModel(
         MutableStateFlow(ImmichServerState.Loading)
     val immichServerState = _immichServerState.asStateFlow()
 
-    private lateinit var immichApiService: ImmichApiService
-    private lateinit var immichEndpoint: String
+    private var immichApiService = ImmichApiService(
+        client = ApiClient(),
+        endpoint = "",
+        token = ""
+    )
+    private var immichEndpoint = ""
+    private val uploadProgressByAlbum = mutableMapOf<String, Pair<Int, Int>>()
+    private val profilePictureMutex = Mutex()
+
+    private fun setAlbumSyncState(immichId: String, state: ImmichAlbumSyncState) {
+        _immichAlbumsSyncState.update { it + (immichId to state) }
+    }
+
+    private fun setAlbumDupState(immichId: String, state: ImmichAlbumDuplicateState) {
+        _immichAlbumsDupState.update { it + (immichId to state) }
+    }
+
+    @Synchronized
+    private fun clearUploadProgress() {
+        uploadProgressByAlbum.clear()
+        _immichUploadedMediaTotal.value = 0
+        _immichUploadedMediaCount.value = 0
+    }
 
     init {
         viewModelScope.launch {
@@ -78,80 +103,71 @@ class ImmichViewModel(
                 val endpoint = immichPrefs.endpoint
                 val token = immichPrefs.bearerToken
 
-                if (endpoint.isNotEmpty() || token.isNotEmpty()) {
-                    immichEndpoint = endpoint
-                    immichApiService = ImmichApiService(
-                        client = ApiClient(),
-                        endpoint = endpoint,
-                        token = token
-                    )
-                    refreshAlbums()
-                    refreshUserInfo()
+                immichEndpoint = endpoint
+                immichApiService = ImmichApiService(
+                    client = ApiClient(),
+                    endpoint = endpoint,
+                    token = token
+                )
+
+                if (endpoint.isNotEmpty() && token.isNotEmpty()) {
+                    refreshUserInfoInternal()
+                    refreshAlbumsInternal()
                 } else {
                     Log.d(TAG, "Immich endpoint or token not configured")
-                    immichEndpoint = ""
-                    immichApiService = ImmichApiService(
-                        client = ApiClient(),
-                        endpoint = endpoint,
-                        token = token
-                    )
-
                     _immichServerAlbums.value = ImmichServerSidedAlbumsState.Error("Immich endpoint or token not configured.")
                     _immichAlbumsDupState.value = emptyMap()
                     _immichAlbumsSyncState.value = emptyMap()
-                    _immichUploadedMediaTotal.value = 0
-                    _immichUploadedMediaCount.value = 0
+                    clearUploadProgress()
                     _immichUserLoginState.value = ImmichUserLoginState.IsNotLoggedIn
                 }
             }
         }
     }
 
+    private suspend fun refreshAlbumsInternal(
+        showError: Boolean = true
+    ): Result<List<Album>> {
+        _immichServerAlbums.value = ImmichServerSidedAlbumsState.Loading
+        val result = immichApiService.refreshAlbums()
+
+        result.onSuccess { albums ->
+            _immichServerAlbums.value = ImmichServerSidedAlbumsState.Synced(
+                albums = albums.toSet()
+            )
+        }.onFailure { throwable ->
+            _immichServerAlbums.value =
+                ImmichServerSidedAlbumsState.Error(throwable.message.toString())
+
+            if (showError) {
+                LavenderSnackbarController.pushEvent(
+                    LavenderSnackbarEvents.MessageEvent(
+                        message = application.applicationContext.resources.getString(R.string.immich_failed_refreshing_albums),
+                        icon = R.drawable.error_2,
+                        duration = SnackbarDuration.Short,
+                        id = throwable.hashCode()
+                    )
+                )
+            }
+        }
+
+        return result
+    }
+
     fun refreshAlbums(
         onDone: () -> Unit = {}
     ) {
-        if (immichUserLoginState.value is ImmichUserLoginState.IsLoggedIn) {
-            viewModelScope.launch {
-                _immichServerAlbums.value = ImmichServerSidedAlbumsState.Loading
-                val result = immichApiService.refreshAlbums()
-
-                result.onSuccess { albums ->
-                    _immichServerAlbums.value = ImmichServerSidedAlbumsState.Synced(
-                        albums = albums.toSet()
-                    )
-                }.onFailure { throwable ->
-                    _immichServerAlbums.value =
-                        ImmichServerSidedAlbumsState.Error(throwable.message.toString())
-
-                    LavenderSnackbarController.pushEvent(
-                        LavenderSnackbarEvents.MessageEvent(
-                            message = application.applicationContext.resources.getString(R.string.immich_failed_refreshing_albums),
-                            icon = R.drawable.error_2,
-                            duration = SnackbarDuration.Short,
-                            id = throwable.hashCode()
-                        )
-                    )
-                }
-
-                onDone()
-            }
+        viewModelScope.launch {
+            refreshAlbumsInternal()
+            onDone()
         }
     }
 
-    @OptIn(ExperimentalEncodingApi::class, ExperimentalStdlibApi::class)
-    fun checkSyncStatus(immichAlbumId: String, expectedBackupMedia: Set<ImmichBackupMedia>) = viewModelScope.launch {
-        var snapshot = _immichAlbumsSyncState.value.toMutableMap()
-
-        var possible = snapshot.keys.find { it == immichAlbumId }
-
-        if (possible == null) {
-            snapshot.put(
-                key = immichAlbumId,
-                value = ImmichAlbumSyncState.Loading
-            )
-
-            possible = immichAlbumId
-        }
+    private suspend fun checkSyncStatusInternal(
+        immichAlbumId: String,
+        expectedBackupMedia: Set<ImmichBackupMedia>
+    ) {
+        setAlbumSyncState(immichAlbumId, ImmichAlbumSyncState.Loading)
 
         var result = immichApiService.checkDifference(
             immichId = immichAlbumId,
@@ -162,65 +178,85 @@ class ImmichViewModel(
             val albumDupes = immichAlbumsDupState.value[immichAlbumId]
 
             if (albumDupes is ImmichAlbumDuplicateState.HasDupes) {
-                Log.d(TAG, "Gotten dupes ${albumDupes.dupeAssets.map { it.deviceAssetId }}")
-                Log.d(TAG, "Gotten result $result")
+                val dupeChecksums = albumDupes.dupeAssets
+                    .map { it.checksum }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
 
-                if (result.missing.none { it.checksum !in albumDupes.dupeAssets.map { it.checksum } }) {
-                    result = if (result.extra.isEmpty()) {
-                        ImmichAlbumSyncState.InSync(expectedBackupMedia)
-                    } else {
-                        val extras = result.extra.none { it.checksum !in albumDupes.dupeAssets.map { it.checksum } }
+                val missingNonDupes = result.missing.filter {
+                    it.checksum.isEmpty() || it.checksum !in dupeChecksums
+                }.toSet()
+                val extraNonDupes = result.extra.filter {
+                    it.checksum.isEmpty() || it.checksum !in dupeChecksums
+                }.toSet()
 
-                        if (extras) {
-                            ImmichAlbumSyncState.InSync(expectedBackupMedia)
-                        } else {
-                            ImmichAlbumSyncState.OutOfSync(emptySet(), result.extra)
-                        }
-                    }
+                result = if (missingNonDupes.isEmpty() && extraNonDupes.isEmpty()) {
+                    ImmichAlbumSyncState.InSync(expectedBackupMedia)
+                } else {
+                    ImmichAlbumSyncState.OutOfSync(
+                        missing = missingNonDupes,
+                        extra = extraNonDupes
+                    )
                 }
             }
         }
 
         Log.d(TAG, "Refreshed result $result")
 
-        snapshot.remove(immichAlbumId)
-        snapshot.put(
-            key = immichAlbumId,
-            value = result
-        )
-
-        _immichAlbumsSyncState.value = snapshot
+        setAlbumSyncState(immichAlbumId, result)
     }
+
+    fun checkSyncStatus(immichAlbumId: String, expectedBackupMedia: Set<ImmichBackupMedia>) =
+        viewModelScope.launch {
+            checkSyncStatusInternal(
+                immichAlbumId = immichAlbumId,
+                expectedBackupMedia = expectedBackupMedia
+            )
+        }
 
     fun removeAlbumFromSync(
         albumInfo: AlbumInfo,
         deleteFromImmich: List<String>?,
-        onDone: () -> Unit = {}
+        onDone: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
-            _immichServerAlbums.value = ImmichServerSidedAlbumsState.Loading
+            var succeeded = false
+            try {
+                _immichServerAlbums.value = ImmichServerSidedAlbumsState.Loading
 
-            if (deleteFromImmich != null) {
-                immichApiService.deleteAssets(
-                    deviceIds = deleteFromImmich,
-                    albumId = albumInfo.immichId
-                )
-            }
-
-            val result = immichApiService.removeAlbumFromSync(albumInfo.immichId)
-            result.onSuccess { _ ->
-                albumSettings.editInAlbumsList(
-                    albumInfo = albumInfo,
-                    newInfo = albumInfo.copy(
-                        immichId = ""
+                if (deleteFromImmich != null) {
+                    immichApiService.deleteAssets(
+                        deviceIds = deleteFromImmich,
+                        albumId = albumInfo.immichId
                     )
-                )
-                refreshAlbums()
-                onDone()
-            }.onFailure { throwable ->
-                onDone()
-                _immichServerAlbums.value =
-                    ImmichServerSidedAlbumsState.Error(throwable.message.toString())
+                }
+
+                val result = immichApiService.removeAlbumFromSync(albumInfo.immichId)
+                result.onSuccess { _ ->
+                    albumSettings.editInAlbumsList(
+                        albumInfo = albumInfo,
+                        newInfo = albumInfo.copy(
+                            immichId = ""
+                        )
+                    ).join()
+                    _immichAlbumsSyncState.update { it - albumInfo.immichId }
+                    _immichAlbumsDupState.update { it - albumInfo.immichId }
+                    refreshAlbumsInternal()
+                    succeeded = true
+                }.onFailure { throwable ->
+                    _immichServerAlbums.value =
+                        ImmichServerSidedAlbumsState.Error(throwable.message.toString())
+                    LavenderSnackbarController.pushEvent(
+                        LavenderSnackbarEvents.MessageEvent(
+                            message = "Failed deleting album",
+                            icon = R.drawable.error_2,
+                            duration = SnackbarDuration.Short
+                        )
+                    )
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, e.toString())
+                e.printStackTrace()
                 LavenderSnackbarController.pushEvent(
                     LavenderSnackbarEvents.MessageEvent(
                         message = "Failed deleting album",
@@ -228,6 +264,8 @@ class ImmichViewModel(
                         duration = SnackbarDuration.Short
                     )
                 )
+            } finally {
+                onDone(succeeded)
             }
         }
     }
@@ -237,14 +275,20 @@ class ImmichViewModel(
         notificationBody: MutableState<String>,
         notificationPercentage: MutableFloatState
     ): String {
-        val snapshot = _immichAlbumsSyncState.value.toMutableMap()
-        snapshot[albumInfo.immichId] = ImmichAlbumSyncState.Loading
+        if (albumInfo.immichId.isNotEmpty()) {
+            setAlbumSyncState(albumInfo.immichId, ImmichAlbumSyncState.Loading)
+        }
 
-        if (_immichServerAlbums.value is ImmichServerSidedAlbumsState.Synced) {
+        val currentAlbums = (_immichServerAlbums.value as? ImmichServerSidedAlbumsState.Synced)?.albums?.toList()
+            ?: refreshAlbumsInternal(showError = false).getOrNull()?.also { albums ->
+                _immichServerAlbums.value = ImmichServerSidedAlbumsState.Synced(albums.toSet())
+            }
+
+        if (currentAlbums != null) {
             val result = immichApiService.addAlbumToSync(
                 immichId = albumInfo.immichId,
                 albumName = albumInfo.name,
-                currentAlbums = (_immichServerAlbums.value as ImmichServerSidedAlbumsState.Synced).albums.toList(),
+                currentAlbums = currentAlbums,
                 context = application.applicationContext,
                 query = getSQLiteQuery(albums = albumInfo.paths),
                 albumId = albumInfo.id
@@ -265,10 +309,10 @@ class ImmichViewModel(
                     newInfo = albumInfo.copy(
                         immichId = id
                     )
-                )
-                refreshAlbums()
+                ).join()
+                refreshAlbumsInternal(showError = false)
                 return id
-            }.onFailure { throwable ->
+            }.onFailure { _ ->
                 LavenderSnackbarController.pushEvent(
                     LavenderSnackbarEvents.MessageEvent(
                         message = application.applicationContext.resources.getString(R.string.immich_failed_uploading_albums),
@@ -293,38 +337,41 @@ class ImmichViewModel(
         return ""
     }
 
+    @Synchronized
     fun updatePhotoUploadProgress(
         immichId: String,
         uploaded: Int,
         total: Int
     ) {
-        val snapshot = _immichAlbumsSyncState.value.toMutableMap()
-
-        snapshot.apply {
-            remove(key = immichId)
-            put(
-                key = immichId,
-                value = ImmichAlbumSyncState.Syncing(
+        if (total <= 0) {
+            uploadProgressByAlbum.remove(immichId)
+            _immichAlbumsSyncState.update { states ->
+                if (states[immichId] is ImmichAlbumSyncState.Syncing) {
+                    states - immichId
+                } else {
+                    states
+                }
+            }
+        } else {
+            uploadProgressByAlbum[immichId] = uploaded to total
+            setAlbumSyncState(
+                immichId,
+                ImmichAlbumSyncState.Syncing(
                     uploaded = uploaded,
                     total = total
                 )
             )
         }
-        _immichUploadedMediaCount.value = uploaded
-        _immichUploadedMediaTotal.value = total
+
+        _immichUploadedMediaCount.value = uploadProgressByAlbum.values.sumOf { it.first }
+        _immichUploadedMediaTotal.value = uploadProgressByAlbum.values.sumOf { it.second }
     }
 
-    @OptIn(ExperimentalEncodingApi::class, ExperimentalStdlibApi::class)
-    fun refreshDuplicateState(
+    private fun refreshDuplicateStateInternal(
         immichId: String,
-        media: Set<ImmichBackupMedia>,
-        onDone: () -> Unit = {}
-    ) = viewModelScope.launch(Dispatchers.IO) {
-        refreshAlbums()
-
-        val snapshot = _immichAlbumsDupState.value.toMutableMap()
-
-        val hasChecksum = media.filter { it.checksum != "" }
+        media: Set<ImmichBackupMedia>
+    ) {
+        val hasChecksum = media.filter { it.checksum.isNotEmpty() && it.deviceAssetId.isNotEmpty() }
 
         val dupes = hasChecksum
             .groupBy {
@@ -336,39 +383,61 @@ class ImmichViewModel(
 
         Log.d(TAG, "Dupes are ${dupes.map { it.checksum }}")
 
-        snapshot[immichId] = if (dupes.isNotEmpty() && immichId != "") {
-            ImmichAlbumDuplicateState.HasDupes(dupes)
-        } else {
-            ImmichAlbumDuplicateState.DupeFree
-        }
+        setAlbumDupState(
+            immichId,
+            if (dupes.isNotEmpty() && immichId.isNotEmpty()) {
+                ImmichAlbumDuplicateState.HasDupes(dupes)
+            } else {
+                ImmichAlbumDuplicateState.DupeFree
+            }
+        )
+    }
 
-        _immichAlbumsDupState.value = snapshot
-
+    fun refreshDuplicateState(
+        immichId: String,
+        media: Set<ImmichBackupMedia>,
+        onDone: () -> Unit = {}
+    ) = viewModelScope.launch(Dispatchers.IO) {
+        refreshDuplicateStateInternal(immichId, media)
+        refreshAlbumsInternal(showError = false)
         onDone()
     }
 
-    fun refreshUserInfo(
-        onDone: () -> Unit = {}
-    ) = viewModelScope.launch {
+    private suspend fun refreshUserInfoInternal(): Boolean {
         val state = immichApiService.getUserInfo()
         if (state != null) {
             val pfp = immichApiService.getProfilePic(state.id)
-            if (pfp != null) {
-                java.io.File(application.applicationContext.appStorageDir + "/immich_pfp.png").apply {
-                    parentFile?.mkdirs()
-                    createNewFile()
-                    outputStream().use {
-                        it.write(pfp)
+            val pfpFile = java.io.File(application.applicationContext.appStorageDir + "/immich_pfp.png")
+            profilePictureMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    if (pfp != null) {
+                        runCatching {
+                            pfpFile.parentFile?.mkdirs()
+                            pfpFile.outputStream().use {
+                                it.write(pfp)
+                            }
+                        }.onFailure {
+                            Log.e(TAG, it.toString())
+                        }
+                    } else if (pfpFile.exists()) {
+                        pfpFile.delete()
                     }
                 }
             }
 
             _immichUserLoginState.value =
-                ImmichUserLoginState.IsLoggedIn(state.copy(profileImagePath = application.applicationContext.appStorageDir + "/immich_pfp.png"))
+                ImmichUserLoginState.IsLoggedIn(state.copy(profileImagePath = pfpFile.absolutePath))
+            return true
         } else {
             _immichUserLoginState.value = ImmichUserLoginState.IsNotLoggedIn
+            return false
         }
+    }
 
+    fun refreshUserInfo(
+        onDone: () -> Unit = {}
+    ) = viewModelScope.launch {
+        refreshUserInfoInternal()
         onDone()
     }
 
@@ -386,9 +455,18 @@ class ImmichViewModel(
         val success = immichApiService.setProfilePic(file)
 
         if (success) {
-            val pic = java.io.File(file.path)
-            java.io.File(application.applicationContext.appStorageDir + "/immich_pfp.png").outputStream().use {
-                it.write(pic.readBytes())
+            profilePictureMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val pic = java.io.File(file.path)
+                        val dest = java.io.File(application.applicationContext.appStorageDir + "/immich_pfp.png")
+                        dest.outputStream().use {
+                            it.write(pic.readBytes())
+                        }
+                    }.onFailure {
+                        Log.e(TAG, it.toString())
+                    }
+                }
             }
 
             retryRefresh()
@@ -400,7 +478,12 @@ class ImmichViewModel(
         credentials: LoginCredentials,
         endpointBase: String
     ): Boolean {
-        val response = immichApiService.loginUser(credentials)
+        val authService = ImmichApiService(
+            client = ApiClient(),
+            endpoint = endpointBase,
+            token = ""
+        )
+        val response = authService.loginUser(credentials)
 
         if (response != null) {
             immichSettings.setImmichBasicInfo(
@@ -408,38 +491,71 @@ class ImmichViewModel(
                     endpoint = endpointBase,
                     bearerToken = response.accessToken
                 )
+            ).join()
+
+            immichEndpoint = endpointBase
+            immichApiService = ImmichApiService(
+                client = ApiClient(),
+                endpoint = endpointBase,
+                token = response.accessToken
             )
 
             retryRefresh()
+            refreshAlbumsInternal()
             return true
         } else return false
     }
 
     private suspend fun retryRefresh() {
-        refreshUserInfo()
-        for (i in 0..3) {
-            if (_immichUserLoginState.value is ImmichUserLoginState.IsLoggedIn) break
-            delay(1000L * (1 shl i))
-            refreshUserInfo()
+        repeat(4) { i ->
+            if (refreshUserInfoInternal()) return
+            delay(1000L shl i)
         }
+        refreshUserInfoInternal()
     }
 
     @OptIn(ExperimentalTime::class)
     suspend fun logoutUser() {
-        val response = immichApiService.logoutUser()
+        immichApiService.logoutUser()
 
-        if (response != null) {
-            immichSettings.setImmichBasicInfo(
-                ImmichBasicInfo(
-                    endpoint = immichEndpoint,
-                    bearerToken = ""
-                )
+        immichSettings.setImmichBasicInfo(
+            ImmichBasicInfo(
+                endpoint = immichEndpoint,
+                bearerToken = ""
             )
+        ).join()
 
+        immichApiService = ImmichApiService(
+            client = ApiClient(),
+            endpoint = immichEndpoint,
+            token = ""
+        )
+
+        withContext(Dispatchers.IO) {
             java.io.File(application.applicationContext.appStorageDir + "/immich_pfp.png").delete()
-
-            refreshUserInfo()
         }
+
+        _immichUserLoginState.value = ImmichUserLoginState.IsNotLoggedIn
+        _immichServerAlbums.value = ImmichServerSidedAlbumsState.Error("Immich endpoint or token not configured.")
+        _immichAlbumsDupState.value = emptyMap()
+        _immichAlbumsSyncState.value = emptyMap()
+        _immichServerState.value = ImmichServerState.Failed
+        clearUploadProgress()
+    }
+
+    suspend fun refreshAllForWait(
+        immichId: String,
+        expectedPhotoImmichIds: Set<ImmichBackupMedia>
+    ) {
+        if (immichId.isBlank()) {
+            _immichAlbumsSyncState.update { it - immichId }
+            _immichAlbumsDupState.update { it - immichId }
+            return
+        }
+
+        refreshDuplicateStateInternal(immichId, expectedPhotoImmichIds)
+        checkSyncStatusInternal(immichId, expectedPhotoImmichIds)
+        refreshAlbumsInternal(showError = false)
     }
 
     fun refreshAllFor(
@@ -447,18 +563,23 @@ class ImmichViewModel(
         expectedPhotoImmichIds: Set<ImmichBackupMedia>,
         onDone: () -> Unit
     ) = viewModelScope.launch {
-        refreshDuplicateState(immichId, expectedPhotoImmichIds)
-        refreshAlbums()
-        checkSyncStatus(
-            immichAlbumId = immichId,
-            expectedBackupMedia = expectedPhotoImmichIds
-        )
-        refreshAlbums {
+        try {
+            refreshAllForWait(
+                immichId = immichId,
+                expectedPhotoImmichIds = expectedPhotoImmichIds
+            )
+        } finally {
             onDone()
         }
     }
 
     fun refreshServerInfo() = viewModelScope.launch {
+        if (_immichUserLoginState.value !is ImmichUserLoginState.IsLoggedIn) {
+            _immichServerState.value = ImmichServerState.Failed
+            return@launch
+        }
+
+        _immichServerState.value = ImmichServerState.Loading
         val info = immichApiService.getServerInfo()
         val storage = immichApiService.getServerStorage()
 

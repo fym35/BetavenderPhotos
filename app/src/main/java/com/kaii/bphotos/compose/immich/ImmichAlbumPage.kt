@@ -61,6 +61,7 @@ import com.kaii.bphotos.helpers.RowPosition
 import com.kaii.bphotos.immich.ImmichAlbumDuplicateState
 import com.kaii.bphotos.immich.ImmichAlbumSyncState
 import com.kaii.bphotos.immich.ImmichServerSidedAlbumsState
+import com.kaii.bphotos.immich.SchedulingManager
 import com.kaii.bphotos.immich.getImmichBackupMedia
 import com.kaii.bphotos.models.multi_album.MultiAlbumViewModel
 import kotlinx.coroutines.Dispatchers
@@ -115,24 +116,23 @@ fun ImmichAlbumPage(
     var loadingBackupState by remember { mutableStateOf(false) }
     LaunchedEffect(groupedMedia) {
         loadingBackupState = true
-        withContext(Dispatchers.IO) {
-            deviceBackupMedia = getImmichBackupMedia(
-                groupedMedia = groupedMedia,
-                cancellationSignal = cancellationSignal
-            )
-
-            immichViewModel.refreshAllFor(
-                immichId = currentAlbumImmichId,
-                expectedPhotoImmichIds = deviceBackupMedia.map {
-                    ImmichBackupMedia(
-                        deviceAssetId = it.deviceAssetId,
-                        absolutePath = it.absolutePath,
-                        checksum = it.checksum
-                    )
-                }.toSet()
-            ) {
-                loadingBackupState = false
+        try {
+            val backupMedia = withContext(Dispatchers.IO) {
+                getImmichBackupMedia(
+                    groupedMedia = groupedMedia,
+                    cancellationSignal = cancellationSignal
+                )
             }
+            deviceBackupMedia = backupMedia
+
+            withContext(Dispatchers.IO) {
+                immichViewModel.refreshAllForWait(
+                    immichId = currentAlbumImmichId,
+                    expectedPhotoImmichIds = backupMedia.toSet()
+                )
+            }
+        } finally {
+            loadingBackupState = false
         }
     }
 
@@ -146,16 +146,22 @@ fun ImmichAlbumPage(
             onRefresh = {
                 coroutineScope.launch {
                     loadingBackupState = true
-                    immichViewModel.refreshAllFor(
-                        immichId = currentAlbumImmichId,
-                        expectedPhotoImmichIds = deviceBackupMedia.map {
-                            ImmichBackupMedia(
-                                deviceAssetId = it.deviceAssetId,
-                                absolutePath = it.absolutePath,
-                                checksum = it.checksum
+                    try {
+                        val backupMedia = withContext(Dispatchers.IO) {
+                            getImmichBackupMedia(
+                                groupedMedia = groupedMedia,
+                                cancellationSignal = cancellationSignal
                             )
-                        }.toSet()
-                    ) {
+                        }
+                        deviceBackupMedia = backupMedia
+
+                        withContext(Dispatchers.IO) {
+                            immichViewModel.refreshAllForWait(
+                                immichId = currentAlbumImmichId,
+                                expectedPhotoImmichIds = backupMedia.toSet()
+                            )
+                        }
+                    } finally {
                         loadingBackupState = false
                     }
                 }
@@ -300,37 +306,41 @@ fun ImmichAlbumPage(
                         showBackground = false,
                         enabled = !loadingBackupState
                     ) {
-                        coroutineScope.launch(Dispatchers.IO) {
-                            currentAlbumImmichId = immichViewModel.addAlbumToSync(
-                                albumInfo = AlbumInfo(
-                                    id = albumInfo.id,
-                                    immichId = currentAlbumImmichId,
-                                    name = albumInfo.name,
-                                    paths = albumInfo.paths,
-                                    isCustomAlbum = albumInfo.isCustomAlbum,
-                                    isPinned = albumInfo.isPinned
-                                ),
-                                notificationBody = notificationBody,
-                                notificationPercentage = notificationPercentage
-                            )
-
+                        coroutineScope.launch {
                             loadingBackupState = true
+                            try {
+                                val newAlbumId = withContext(Dispatchers.IO) {
+                                    immichViewModel.addAlbumToSync(
+                                        albumInfo = AlbumInfo(
+                                            id = albumInfo.id,
+                                            immichId = currentAlbumImmichId,
+                                            name = albumInfo.name,
+                                            paths = albumInfo.paths,
+                                            isCustomAlbum = albumInfo.isCustomAlbum,
+                                            isPinned = albumInfo.isPinned
+                                        ),
+                                        notificationBody = notificationBody,
+                                        notificationPercentage = notificationPercentage
+                                    )
+                                }
 
-                            while (albumSyncState !is ImmichAlbumSyncState.InSync) {
-                                delay(1000)
-                                immichViewModel.refreshAllFor(
-                                    immichId = currentAlbumImmichId,
-                                    expectedPhotoImmichIds = deviceBackupMedia.map {
-                                        ImmichBackupMedia(
-                                            deviceAssetId = it.deviceAssetId,
-                                            absolutePath = it.absolutePath,
-                                            checksum = it.checksum
-                                        )
-                                    }.toSet()
-                                ) {}
+                                if (newAlbumId.isEmpty()) return@launch
+
+                                currentAlbumImmichId = newAlbumId
+
+                                withContext(Dispatchers.IO) {
+                                    SchedulingManager.awaitUploadTask(
+                                        context = context,
+                                        immichAlbumId = newAlbumId
+                                    )
+                                    immichViewModel.refreshAllForWait(
+                                        immichId = newAlbumId,
+                                        expectedPhotoImmichIds = deviceBackupMedia.toSet()
+                                    )
+                                }
+                            } finally {
+                                loadingBackupState = false
                             }
-
-                            loadingBackupState = false
                         }
                     }
                 }
@@ -387,33 +397,24 @@ fun ImmichAlbumPage(
                                 }
                             },
                             action = {
-                                loadingBackupState = true
-                                immichViewModel.removeAlbumFromSync(
-                                    albumInfo = AlbumInfo(
-                                        id = albumInfo.id,
-                                        immichId = currentAlbumImmichId,
-                                        name = albumInfo.name,
-                                        paths = albumInfo.paths,
-                                        isCustomAlbum = albumInfo.isCustomAlbum,
-                                        isPinned = albumInfo.isPinned
-                                    ),
-                                    deleteFromImmich =
-                                        if (deleteAssetsToo) deviceBackupMedia.map { it.deviceAssetId }
-                                        else null
-                                ) {
-                                    currentAlbumImmichId = ""
-                                }
-                                immichViewModel.refreshAllFor(
-                                    immichId = "",
-                                    expectedPhotoImmichIds = deviceBackupMedia.map {
-                                        ImmichBackupMedia(
-                                            deviceAssetId = it.deviceAssetId,
-                                            absolutePath = it.absolutePath,
-                                            checksum = it.checksum
-                                        )
-                                    }.toSet()
-                                ) {
-                                    loadingBackupState = false
+                                coroutineScope.launch {
+                                    loadingBackupState = true
+                                    immichViewModel.removeAlbumFromSync(
+                                        albumInfo = AlbumInfo(
+                                            id = albumInfo.id,
+                                            immichId = currentAlbumImmichId,
+                                            name = albumInfo.name,
+                                            paths = albumInfo.paths,
+                                            isCustomAlbum = albumInfo.isCustomAlbum,
+                                            isPinned = albumInfo.isPinned
+                                        ),
+                                        deleteFromImmich =
+                                            if (deleteAssetsToo) deviceBackupMedia.map { it.deviceAssetId }
+                                            else null
+                                    ) { succeeded ->
+                                        if (succeeded) currentAlbumImmichId = ""
+                                        loadingBackupState = false
+                                    }
                                 }
                             }
                         )
@@ -424,7 +425,7 @@ fun ImmichAlbumPage(
                         iconResID = R.drawable.cloud_upload,
                         position = RowPosition.Single,
                         showBackground = false,
-                        enabled = !loadingBackupState && albumSyncState !is ImmichAlbumSyncState.Error
+                        enabled = !loadingBackupState && currentAlbumImmichId.isNotEmpty() && albumSyncState !is ImmichAlbumSyncState.Error
                     ) {
                         showDeleteConfirmationDialog.value = true
                     }

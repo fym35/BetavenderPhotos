@@ -2,7 +2,6 @@ package com.kaii.bphotos.immich
 
 import android.content.Context
 import android.util.Log
-import androidx.compose.ui.util.fastMap
 import com.kaii.lavender.immichintegration.AlbumManager
 import com.kaii.lavender.immichintegration.ApiClient
 import com.kaii.lavender.immichintegration.AssetManager
@@ -87,8 +86,8 @@ class ImmichApiService(
 
             if (new != null) return Result.success(new)
 
-            val delay = INITIAL_BACKOFF_MS * 1 shl i
-            delay(delay.toLong())
+            val backoffMs = INITIAL_BACKOFF_MS.toLong() shl i
+            delay(backoffMs)
         }
 
         return Result.failure(
@@ -133,14 +132,22 @@ class ImmichApiService(
                 )
             }.toSet()
 
-            val isInSync = remoteBackupMedia.map { it.deviceAssetId } == expectedImmichBackupMedia.map { it.deviceAssetId }
+            val remoteIds = remoteBackupMedia.map { it.deviceAssetId }.toSet()
+            val expectedIds = expectedImmichBackupMedia.map { it.deviceAssetId }.toSet()
 
-            return if (isInSync) {
+            val missing = expectedImmichBackupMedia
+                .filter { it.deviceAssetId !in remoteIds }
+                .toSet()
+            val extra = remoteBackupMedia
+                .filter { it.deviceAssetId !in expectedIds }
+                .toSet()
+
+            return if (missing.isEmpty() && extra.isEmpty()) {
                 ImmichAlbumSyncState.InSync(expectedImmichBackupMedia)
             } else {
                 ImmichAlbumSyncState.OutOfSync(
-                    missing = expectedImmichBackupMedia.filter { it.deviceAssetId !in remoteBackupMedia.map { it.deviceAssetId } }.toSet(),
-                    extra = remoteBackupMedia.filter { it.deviceAssetId !in expectedImmichBackupMedia.map { it.deviceAssetId } }.toSet()
+                    missing = missing,
+                    extra = extra
                 )
             }
         } catch (e: Throwable) {
@@ -153,8 +160,18 @@ class ImmichApiService(
 
     suspend fun removeAlbumFromSync(
         immichId: String
-    ) = if (albumManager.deleteAlbum(albumId = immichId)) Result.success(immichId)
-    else Result.failure(Exception("Cannot delete album"))
+    ) = try {
+        if (immichId.isNotEmpty() && albumManager.deleteAlbum(albumId = immichId)) {
+            Result.success(immichId)
+        } else {
+            Result.failure(Exception("Cannot delete album"))
+        }
+    } catch (e: Throwable) {
+        Log.e(TAG, e.toString())
+        e.printStackTrace()
+
+        Result.failure(e)
+    }
 
     suspend fun addAlbumToSync(
         immichId: String,
@@ -164,35 +181,42 @@ class ImmichApiService(
         context: Context,
         query: SQLiteQuery
     ): Result<String> {
-        var newId = immichId
-        Log.d(TAG, "Current albums $currentAlbums")
-        Log.d(TAG, "Requested albums $immichId")
-        if (immichId !in currentAlbums.fastMap { it.id }) {
-            val new = albumManager.createAlbum(
-                album = CreateAlbum(
-                    albumName = albumName,
-                    albumUsers = emptyList(),
-                    assetIds = emptyList(),
-                    description = ""
+        return try {
+            var newId = immichId
+            Log.d(TAG, "Current albums $currentAlbums")
+            Log.d(TAG, "Requested albums $immichId")
+            if (immichId.isBlank() || currentAlbums.none { it.id == immichId }) {
+                val new = albumManager.createAlbum(
+                    album = CreateAlbum(
+                        albumName = albumName,
+                        albumUsers = emptyList(),
+                        assetIds = emptyList(),
+                        description = ""
+                    )
                 )
+
+                if (new == null) return Result.failure(Exception("Failed creating server side album!"))
+                newId = new.id
+            }
+
+            Log.d(TAG, "Ended up with new id $newId")
+
+            SchedulingManager.scheduleUploadTask(
+                lavenderAlbumId = albumId,
+                context = context,
+                immichAlbumId = newId,
+                immichEndpointBase = endpoint,
+                immichBearerToken = token,
+                mediastoreQuery = query
             )
 
-            if (new == null) return Result.failure(Exception("Failed creating server side album!"))
-            newId = new.id
+            Result.success(newId)
+        } catch (e: Throwable) {
+            Log.e(TAG, e.toString())
+            e.printStackTrace()
+
+            Result.failure(e)
         }
-
-        Log.d(TAG, "Ended up with new id $newId")
-
-        SchedulingManager.scheduleUploadTask(
-            lavenderAlbumId = albumId,
-            context = context,
-            immichAlbumId = newId,
-            immichEndpointBase = endpoint,
-            immichBearerToken = token,
-            mediastoreQuery = query
-        )
-
-        return Result.success(newId)
     }
 
     suspend fun getUserInfo() = try {
@@ -258,20 +282,29 @@ class ImmichApiService(
     suspend fun deleteAssets(
         deviceIds: List<String>,
         albumId: String
-    ) = try {
-        val albumInfo = albumManager.getAlbumInfo(albumId = albumId)
-        val ids = deviceIds.mapNotNull { dev ->
-            albumInfo?.assets?.find { dev == it.deviceAssetId }?.id
+    ) {
+        try {
+            if (albumId.isEmpty() || deviceIds.isEmpty()) return
+
+            val albumInfo = albumManager.getAlbumInfo(albumId = albumId)
+            val ids = albumInfo?.assets
+                ?.filter { it.deviceAssetId in deviceIds }
+                ?.map { it.id }
+                ?.distinct()
+                .orEmpty()
+
+            if (ids.isNotEmpty()) {
+                assetManager.deleteAssets(
+                    assets = DeleteAssets(
+                        ids = ids,
+                        force = false
+                    )
+                )
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, e.toString())
+            e.printStackTrace()
         }
-        assetManager.deleteAssets(
-            assets = DeleteAssets(
-                ids = ids,
-                force = false
-            )
-        )
-    } catch (e: Throwable) {
-        Log.e(TAG, e.toString())
-        e.printStackTrace()
     }
 
     suspend fun getServerInfo() = try {

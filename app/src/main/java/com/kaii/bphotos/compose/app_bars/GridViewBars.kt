@@ -213,22 +213,23 @@ fun SingleAlbumViewTopBar(
 
                         LaunchedEffect(media) {
                             loadingBackupState = true
-                            withContext(Dispatchers.IO) {
-                                deviceBackupMedia = getImmichBackupMedia(
-                                    groupedMedia = media,
-                                    cancellationSignal = cancellationSignal
-                                )
-
-                                immichViewModel.checkSyncStatus(
-                                    immichAlbumId = albumInfo.immichId,
-                                    expectedBackupMedia = deviceBackupMedia.toSet()
-                                )
-                                immichViewModel.refreshDuplicateState(
-                                    immichId = albumInfo.immichId,
-                                    media = deviceBackupMedia.toSet()
-                                ) {
-                                    loadingBackupState = false
+                            try {
+                                val backupMedia = withContext(Dispatchers.IO) {
+                                    getImmichBackupMedia(
+                                        groupedMedia = media,
+                                        cancellationSignal = cancellationSignal
+                                    )
                                 }
+                                deviceBackupMedia = backupMedia
+
+                                withContext(Dispatchers.IO) {
+                                    immichViewModel.refreshAllForWait(
+                                        immichId = albumInfo.immichId,
+                                        expectedPhotoImmichIds = backupMedia.toSet()
+                                    )
+                                }
+                            } finally {
+                                loadingBackupState = false
                             }
                         }
 

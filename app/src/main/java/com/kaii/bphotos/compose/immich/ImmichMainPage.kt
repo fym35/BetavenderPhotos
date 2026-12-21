@@ -161,12 +161,15 @@ fun ImmichMainPage() {
                         confirmButtonLabel = stringResource(id = R.string.media_confirm),
                     ) {
                         coroutineScope.launch {
-                            if (immichBasicInfo.bearerToken == "") return@launch
-
-                            immichViewModel.logoutUser()
-                            mainViewModel.settings.Immich.setImmichBasicInfo(
-                                ImmichBasicInfo("", "")
-                            )
+                            try {
+                                if (immichBasicInfo.bearerToken.isNotEmpty()) {
+                                    immichViewModel.logoutUser()
+                                }
+                            } finally {
+                                mainViewModel.settings.Immich.setImmichBasicInfo(
+                                    ImmichBasicInfo("", "")
+                                )
+                            }
                         }
                         showClearEndpointDialog.value = false
                     }
